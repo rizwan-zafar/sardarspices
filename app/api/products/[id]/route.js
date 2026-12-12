@@ -10,6 +10,7 @@ import {
   replaceProductVariants,
   stringifyProductImages,
 } from "@/lib/product";
+import { collectRemovedUploadPaths, releaseUploadPaths } from "@/lib/uploadCleanup";
 
 export async function GET(request, { params }) {
   const { id } = await params;
@@ -53,6 +54,8 @@ export async function PUT(request, { params }) {
   }
 
   const variants = normalizeVariants(data.variants);
+  const previousImages = parseProductImages(existing.images);
+  const nextImages = Array.isArray(data.images) ? data.images : previousImages;
 
   const product = await prisma.$transaction(async (tx) => {
     await tx.product.update({
@@ -61,9 +64,7 @@ export async function PUT(request, { params }) {
         name: data.name.trim(),
         slug,
         description: data.description?.trim() || null,
-        images: stringifyProductImages(
-          Array.isArray(data.images) ? data.images : parseProductImages(existing.images)
-        ),
+        images: stringifyProductImages(nextImages),
         status: data.status || existing.status,
         categoryId: category.id,
       },
@@ -76,6 +77,8 @@ export async function PUT(request, { params }) {
       include: productListInclude,
     });
   });
+
+  await releaseUploadPaths(prisma, collectRemovedUploadPaths(previousImages, nextImages), { productId });
 
   return NextResponse.json({ product: toPlain(product) });
 }
@@ -99,6 +102,12 @@ export async function DELETE(request, { params }) {
     });
   }
 
+  const existing = await prisma.product.findUnique({
+    where: { id: productId },
+    select: { images: true },
+  });
+
   await prisma.product.delete({ where: { id: productId } });
+  await releaseUploadPaths(prisma, parseProductImages(existing?.images), { productId });
   return NextResponse.json({ success: true });
 }
